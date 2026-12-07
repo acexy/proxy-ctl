@@ -20,7 +20,8 @@ const (
 )
 
 type macOS struct {
-	command func(context.Context, string, string, ...string) (string, error)
+	command         func(context.Context, string, string, ...string) (string, error)
+	bypassDirectory func() (string, error)
 }
 
 func execCommand(ctx context.Context, input, tool string, args ...string) (string, error) {
@@ -245,6 +246,62 @@ func parseManualProxy(data map[string]string) (manualProxy, error) {
 	return manualProxy{enabled: enabled, authenticated: authenticated, endpoint: endpoint{host: host, port: uint16(port)}}, nil
 }
 
+func (m macOS) bypassDomains(ctx context.Context, name string) ([]string, error) {
+	output, err := m.command(ctx, "", networksetup, "-getproxybypassdomains", name)
+	if err != nil {
+		return nil, fmt.Errorf("read proxy bypass domains on %q: %w", name, err)
+	}
+	if output == "" || strings.HasPrefix(output, "There aren't any bypass domains set on ") {
+		return nil, nil
+	}
+	return strings.Split(output, "\n"), nil
+}
+
+func (m macOS) changes(ctx context.Context, name string, current proxySettings, target endpoint, bypass []string) ([]change, error) {
+	var steps []change
+	// A nil list preserves the stored exceptions. An empty list clears them.
+	if bypass != nil {
+		domains, err := m.bypassDomains(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		// Set exceptions before enabling the manual proxies.
+		steps = bypassChanges(domains, bypass)
+	}
+	return append(steps, current.changes(target)...), nil
+}
+
+func bypassChanges(current, target []string) []change {
+	if slices.Equal(current, target) {
+		return nil
+	}
+	if len(target) == 0 {
+		target = []string{"Empty"}
+	}
+	return []change{{"bypass domains", append([]string{"-setproxybypassdomains"}, target...)}}
+}
+
+func (m macOS) setBypass(ctx context.Context, name string, current, target []string) error {
+	steps := bypassChanges(current, target)
+	if len(steps) == 0 {
+		return nil
+	}
+	return m.apply(ctx, name, steps, func() ([]change, error) {
+		actual, err := m.bypassDomains(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		return bypassChanges(actual, target), nil
+	})
+}
+
+func formatBypassDomains(domains []string) string {
+	if len(domains) == 0 {
+		return "(none)"
+	}
+	return strings.Join(domains, ", ")
+}
+
 func (m macOS) printStatus(ctx context.Context, output io.Writer, names []string) error {
 	active, err := m.command(ctx, "", scutil, "--proxy")
 	if err != nil {
@@ -260,14 +317,9 @@ func (m macOS) printStatus(ctx context.Context, output io.Writer, names []string
 		if err != nil {
 			return err
 		}
-		bypass, err := m.command(ctx, "", networksetup, "-getproxybypassdomains", name)
+		domains, err := m.bypassDomains(ctx, name)
 		if err != nil {
-			return fmt.Errorf("read proxy bypass domains on %q: %w", name, err)
-		}
-		if bypass == "" || strings.HasPrefix(bypass, "There aren't any bypass domains set on ") {
-			bypass = "(none)"
-		} else {
-			bypass = strings.Join(strings.Split(bypass, "\n"), ", ")
+			return err
 		}
 
 		fmt.Fprintf(output, "\nNetwork service: %s\n", name)
@@ -284,7 +336,7 @@ func (m macOS) printStatus(ctx context.Context, output io.Writer, names []string
 		}
 		fmt.Fprintf(output, "  %-15s %s %s\n", "PAC", stateLabel(settings.pac), settings.pacURL)
 		fmt.Fprintf(output, "  %-15s %s\n", "Auto-discovery", stateLabel(settings.discovery))
-		fmt.Fprintf(output, "  Bypass domains: %s\n", bypass)
+		fmt.Fprintf(output, "  Bypass domains: %s\n", formatBypassDomains(domains))
 	}
 	return nil
 }
@@ -296,7 +348,7 @@ func stateLabel(enabled bool) string {
 	return "off"
 }
 
-func (m macOS) apply(ctx context.Context, name string, target endpoint, steps []change) error {
+func (m macOS) apply(ctx context.Context, name string, steps []change, verify func() ([]change, error)) error {
 	var completed []string
 	for _, step := range steps {
 		args := append([]string{step.args[0], name}, step.args[1:]...)
@@ -306,11 +358,11 @@ func (m macOS) apply(ctx context.Context, name string, target endpoint, steps []
 		}
 		completed = append(completed, step.label)
 	}
-	actual, err := m.settings(ctx, name)
+	remaining, err := verify()
 	if err != nil {
 		return fmt.Errorf("commands succeeded on %q, but verification failed: %w", name, err)
 	}
-	if remaining := actual.changes(target); len(remaining) != 0 {
+	if len(remaining) != 0 {
 		var labels []string
 		for _, step := range remaining {
 			labels = append(labels, step.label)

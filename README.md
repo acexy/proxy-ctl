@@ -2,7 +2,18 @@
 
 `pctl` is a command-line tool for viewing and changing macOS system proxy settings.
 
-## Build
+## Install with Homebrew
+
+The Homebrew formula installs `pctl` on Apple Silicon and Intel Macs.
+
+```sh
+brew install acexy/tap/proxy-ctl
+pctl --help
+```
+
+To upgrade an existing installation, run `brew upgrade acexy/tap/proxy-ctl`.
+
+## Build from source
 
 From the repository root, use Go 1.27 or later:
 
@@ -12,19 +23,21 @@ go build -o pctl .
 
 ## Usage
 
+If you built from source, use `./pctl` in the repository root.
+
 ```sh
-./pctl status
-./pctl set 127.0.0.1:7890
-./pctl set -f --service "Wi-Fi" --bypass 'intranet.example.com,*.corp.example.com' 127.0.0.1:7890
-./pctl bypass status
-./pctl bypass set 'intranet.example.com,*.corp.example.com'
-./pctl bypass save
-./pctl bypass add '*.local.example.com'
-./pctl bypass remove intranet.example.com
-./pctl set --no-saved-bypass 127.0.0.1:7890
-./pctl bypass clear
-./pctl noproxy
-./pctl noproxy --all
+pctl status
+pctl set 127.0.0.1:7890
+pctl set -f --service "Wi-Fi" --bypass 'intranet.example.com,*.corp.example.com' 127.0.0.1:7890
+pctl bypass status
+pctl bypass set 'intranet.example.com,*.corp.example.com'
+pctl bypass save
+pctl bypass add '*.local.example.com'
+pctl bypass remove intranet.example.com
+pctl set --no-saved-bypass 127.0.0.1:7890
+pctl bypass clear
+pctl noproxy
+pctl noproxy --all
 ```
 
 - **`status`** shows the effective macOS proxy settings and the saved settings for the primary network service. Use `--service NAME` to inspect a specific service.
